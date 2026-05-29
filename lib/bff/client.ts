@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { AppError, ErrorCode, makeTraceId, normalizeUpstreamError } from "./errors";
 
 interface BffFetchOptions {
@@ -12,19 +12,33 @@ interface BffFetchOptions {
 const TOKEN_COOKIE = "token";
 const USER_ID_COOKIE = "user_id";
 
-function getBaseUrl(): string {
-  return (
-    process.env.MOCK_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_SITE_URL ??
-    "http://localhost:3000"
-  );
+async function getBaseUrl(): Promise<string> {
+  // 顯式設定優先（部署 / 跨服務場景）
+  const explicit =
+    process.env.MOCK_API_BASE_URL ?? process.env.NEXT_PUBLIC_SITE_URL;
+  if (explicit) return explicit.replace(/\/$/, "");
+
+  // 從 request headers 推 origin —— 同源 Route Handler 不必硬寫 port。
+  // 注意：呼叫 headers() 會 opt-in 動態渲染，所以只在沒有顯式 base URL 時 fallback。
+  try {
+    const headerStore = await headers();
+    const host = headerStore.get("host");
+    const proto =
+      headerStore.get("x-forwarded-proto") ??
+      (host?.includes("localhost") ? "http" : "https");
+    if (host) return `${proto}://${host}`;
+  } catch {
+    // headers() 不在 request context 中 → fallback。
+  }
+
+  return "http://localhost:3000";
 }
 
-function resolveUrl(path: string): string {
+async function resolveUrl(path: string): Promise<string> {
   if (path.startsWith("http://") || path.startsWith("https://")) {
     return path;
   }
-  const base = getBaseUrl().replace(/\/$/, "");
+  const base = await getBaseUrl();
   const prefix = path.startsWith("/") ? path : `/${path}`;
   return `${base}${prefix}`;
 }
@@ -41,7 +55,7 @@ export async function bffFetch<T>(
   options: BffFetchOptions = {},
 ): Promise<T> {
   const traceId = makeTraceId();
-  const url = resolveUrl(path);
+  const url = await resolveUrl(path);
 
   const headers: Record<string, string> = {
     accept: "application/json",
